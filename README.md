@@ -34,10 +34,16 @@ the lead when the player enters a cave, bring the drums up in combat.
 
 ## Install
 
-Copy `demo/addons/taudplay` into your project's `addons/` folder (after
-building, below) and restart the editor. `.taud` files then show up in the
-FileSystem dock as audio streams. Their import options are `song` (which song
-of the file), `loop` and `binaural`.
+Unpack `taudplay-godot-<version>.zip` of the
+[latest release](https://github.com/Microtone-Project/taudplay-godot/releases/latest)
+into your project, so that `addons/taudplay` lies in its folder, and restart the
+editor. (Or build it, below, and copy `demo/addons/taudplay`.) `.taud` files
+then show up in the FileSystem dock as audio streams. Their import options are
+`song` (which song of the file), `loop` and `binaural`.
+
+The macOS libraries carry no Apple developer's signature. If macOS refuses to
+load them after a download, run
+`xattr -dr com.apple.quarantine addons/taudplay` in your project's folder.
 
 ## Build
 
@@ -88,7 +94,7 @@ for v in song.get_channel_count():  # duck everything but the drums
         song.set_voice_gain(v, 0.3, 0.8)
 ```
 
-Fades run inside the renderer, once per 128-frame block, so a slow fade is
+Fades run inside the renderer, once per 512-frame block, so a slow fade is
 smooth without your game loop driving it. A fader reaches everything its lane
 spawned, NNA ghosts and metainstrument layers included. Faders also carry over
 `select_song()`, because the mix is the game's state, not the song's.
@@ -111,7 +117,7 @@ until the audio it fired in is actually reaching the speakers (frames mixed +
 time since the last mix − output latency, the recipe from Godot's
 [audio-sync guide](https://docs.godotengine.org/en/stable/tutorials/audio/sync_with_audio.html)),
 so it lands on the beat you hear rather than one output buffer early. If one
-interrupt fires twice inside a 128-frame block you get it once, with the later
+interrupt fires twice inside a 512-frame block you get it once, with the later
 argument.
 
 ### Watch it

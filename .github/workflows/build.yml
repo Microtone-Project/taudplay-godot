@@ -1,0 +1,198 @@
+# Builds the extension for every platform of the release, debug and release,
+# and plays a song through real Godots with it — the oldest it promises and the
+# newest — against the C library's own render, bit for bit (tests/run.sh), on
+# Linux, Windows and macOS. The Android libraries are built, not played: no
+# runner has a device. iOS and the web are not built: nobody has tried them.
+#
+# RELEASES. The version is the C library's (TAUDPLAY_VERSION of
+# thirdparty/taudplay-c), and moving that submodule to a new one is what ships:
+# a push to master whose version has no v<version> tag yet is tagged and put on
+# the releases page once everything has passed, as one zip with addons/taudplay
+# in it. Any other push, and a pull request, builds and tests only. For a change
+# of the extension alone, run this by hand on master with a version of its own
+# (6.0.3.1).
+#
+# godot-cpp must not move when taudplay-c does (`git submodule update --remote`
+# moves both): an extension built on a newer Godot's API does not load in an
+# older Godot. The first job says so when it has.
+name: Build
+
+on:
+  push:
+    paths-ignore: ["**.md"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release this commit as (empty: the C library's version)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+# On master a run waits for the one before it: a release is never cut short.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      release: ${{ steps.read.outputs.release }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - name: godot-cpp is the one of the oldest Godot promised
+        run: |
+          promised=$(sed -n 's/^compatibility_minimum = "\(.*\)"/\1/p' demo/addons/taudplay/taudplay.gdextension)
+          api=godot-cpp/gdextension/extension_api.json
+          built=$([ -f $api ] && jq -r '.header | "\(.version_major).\(.version_minor)"' $api || echo "a newer one")
+          echo "taudplay.gdextension promises Godot $promised, godot-cpp is for $built"
+          [ "$promised" = "$built" ] || { echo "::error::godot-cpp has moved (built for $built, not $promised): git -C godot-cpp checkout godot-$promised-stable"; exit 1; }
+      - id: read
+        env:
+          GIVEN: ${{ inputs.version }}
+        run: |
+          version=${GIVEN:-$(sed -n 's/^#define TAUDPLAY_VERSION "\(.*\)"/\1/p' thirdparty/taudplay-c/include/taudplay.h)}
+          echo "$version" | grep -qE '^[0-9]+(\.[0-9]+)+$'
+          release=false
+          if [ "$GITHUB_REF" = refs/heads/master ]; then
+            code=0; git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null || code=$?
+            case $code in
+              0) echo "v$version is released already: build and test only." ;;
+              2) release=true ;;      # no such tag
+              *) exit "$code" ;;
+            esac
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "taudplay-godot $version, release: $release" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [template_debug, template_release]
+        os:
+          # What it is built on, it runs on and after: Ubuntu 22.04's glibc.
+          - { platform: linux, arch: x86_64, runner: ubuntu-22.04, godot: linux.x86_64 }
+          - { platform: linux, arch: arm64, runner: ubuntu-22.04-arm, godot: linux.arm64 }
+          - { platform: windows, arch: x86_64, runner: windows-latest, godot: win64.exe }
+          - { platform: windows, arch: x86_32, runner: windows-latest, godot: win32.exe }
+          - { platform: macos, arch: universal, runner: macos-latest, godot: macos.universal, flags: macos_deployment_target=10.13 }
+          - { platform: android, arch: arm64, runner: ubuntu-latest, flags: ANDROID_HOME= }
+          - { platform: android, arch: x86_64, runner: ubuntu-latest, flags: ANDROID_HOME= }
+    name: ${{ matrix.os.platform }} ${{ matrix.os.arch }} ${{ matrix.target }}
+    runs-on: ${{ matrix.os.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install scons numpy
+      - name: Build
+        run: |
+          export ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME    # godot-cpp takes it where ANDROID_HOME is empty
+          scons -j4 platform=${{ matrix.os.platform }} arch=${{ matrix.os.arch }} target=${{ matrix.target }} ${{ matrix.os.flags }}
+          ls -lR demo/addons/taudplay/bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.os.platform }}-${{ matrix.os.arch }}-${{ matrix.target }}
+          path: |
+            demo/addons/taudplay/bin/libtaudplay.*.so
+            demo/addons/taudplay/bin/libtaudplay.*.dll
+            demo/addons/taudplay/bin/libtaudplay.*.framework
+          if-no-files-found: error
+      - name: Play it in Godot
+        if: matrix.os.godot
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CC: ${{ matrix.os.platform == 'windows' && 'gcc' || 'cc' }}
+        run: |
+          if [ -f tests/godot/addons ]; then       # Windows: the link came as a file
+            rm tests/godot/addons
+            cp -r demo/addons tests/godot/addons
+          fi
+          # Godot here is the editor's, which loads the debug library: the release
+          # one is played in its place.
+          sed -i.bak 's/template_debug/${{ matrix.target }}/' tests/godot/addons/taudplay/taudplay.gdextension
+          play() { echo "── $1, ${{ matrix.target }}"; GODOT=$2 sh tests/run.sh -t 5; }
+          for godot in 4.2 4.8; do
+            builds=${{ matrix.os.godot }}
+            # A download for each processor, in the later ones.
+            if [ "$builds $godot" = "macos.universal 4.8" ]; then builds="macos.arm64 macos.x86_64"; fi
+            for build in $builds; do
+              name=Godot_v$godot-stable_$build
+              gh release download "$godot-stable" --repo godotengine/godot --pattern "$name.zip" --dir ../godot
+              python -m zipfile -e "../godot/$name.zip" "../godot/$name.d"
+              exe="$PWD/../godot/$name.d/$name"
+              if [ -d "../godot/$name.d/Godot.app" ]; then exe="$PWD/../godot/$name.d/Godot.app/Contents/MacOS/Godot"; fi
+              chmod +x "$exe"
+              if [ $build != macos.x86_64 ]; then play "Godot $godot" "$exe"; fi
+              if [ $build = macos.universal ] || [ $build = macos.x86_64 ]; then
+                printf '#!/bin/sh\nexec arch -x86_64 "%s" "$@"\n' "$exe" > ../intel; chmod +x ../intel
+                play "Godot $godot on Intel" "$PWD/../intel"
+              fi
+            done
+          done
+
+  package:
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: demo/addons/taudplay/bin
+      - name: One zip, with every library the extension lists
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd demo
+          for path in $(sed -nE 's#^(linux|windows|macos|android)\..*"res://(.*)"#\2#p' addons/taudplay/taudplay.gdextension); do
+            [ -e "$path" ] || { echo "::error::$path is missing"; missing=1; }
+          done
+          [ -z "$missing" ]
+          zip -qr "../taudplay-godot-$VERSION.zip" addons
+          unzip -l "../taudplay-godot-$VERSION.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zip
+          path: taudplay-godot-*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [version, package]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zip
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cat > notes.md <<NOTES
+          In sync with Microtone $(echo "$VERSION" | cut -d. -f1-3)
+
+          Unpack \`taudplay-godot-$VERSION.zip\` into your project, so that \`addons/taudplay\` lies in its folder, and restart the editor. For Godot 4.2 and later: Linux (x86_64, arm64), Windows (x86_64, x86_32), macOS (universal) and Android (arm64, x86_64). The Android libraries have not been tried on a device; for iOS and the web, build it yourself.
+
+          If macOS refuses to load the library after the download, run \`xattr -dr com.apple.quarantine addons/taudplay\` in your project's folder.
+          NOTES
+          gh release create "v$VERSION" taudplay-godot-*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "taudplay-godot $VERSION" --notes-file notes.md

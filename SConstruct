@@ -26,14 +26,10 @@ else:
     if env["arch"] == "x86_32":
         cenv.Append(CCFLAGS=["-msse2", "-mfpmath=sse"])
 
-# The library's sources, as its Makefile lists them (wasm_api, wasm_parts and
-# snapshot are the WebAssembly build's alone).
-taud_sources = [
-    "jsmath", "tables", "inst", "samplemod", "sampler", "envelope", "filter", "fm",
-    "opl", "psg", "formant", "spatial", "binaural", "hrir_sadie", "mastering", "imix",
-    "trigger", "effects", "row", "tick", "mixer", "engine", "host", "imixtap", "meters",
-    "parse", "pitchext", "zstd", "inflate", "resample", "player",
-]
+# Every source the library has, so that one it gains is never left out, but for
+# the WebAssembly build's own three.
+wasm_only = ["snapshot", "wasm_api", "wasm_parts"]
+taud_sources = sorted(f.name[:-2] for f in Glob(TAUD + "/src/*.c") if f.name[:-2] not in wasm_only)
 # Objects go to build/, so the submodule's tree stays clean.
 taud_objects = [
     cenv.SharedObject(
@@ -43,6 +39,14 @@ taud_objects = [
 ]
 
 # ── the extension ──
+if env["platform"] in ("linux", "android"):
+    # A symbol nobody defines fails here, not when Godot loads the library.
+    env.Append(LINKFLAGS=["-Wl,-z,defs"])
+    # …and no C++ runtime of the player's machine, which may be an older one.
+    env.Append(LINKFLAGS=["-static-libstdc++"])
+if env["platform"] == "android":
+    # Devices with 16 KiB memory pages load nothing less aligned (Android 15).
+    env.Append(LINKFLAGS=["-Wl,-z,max-page-size=16384"])
 env.Append(CPPPATH=["#src", TAUD + "/include"])
 sources = Glob("src/*.cpp") + taud_objects
 

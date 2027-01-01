@@ -25,8 +25,9 @@ TAUD=thirdparty/taudplay-c
 if [ ! -x "$OUT/taudplay" ] || [ "$TAUD/src/player.c" -nt "$OUT/taudplay" ]; then
     ${CC:-cc} -O2 -std=c99 -ffp-contract=off -I$TAUD/include -o "$OUT/taudplay" $TAUD/tools/taudplay.c $TAUD/src/*.c -lm
 fi
-# First open registers the extension with the test project.
-[ -f tests/godot/.godot/extension_list.cfg ] || "$GODOT" --headless --editor --quit-after 60 --path tests/godot >/dev/null 2>&1 || true
+# The editor writes this list when it opens a project; the test needs no more of it.
+mkdir -p tests/godot/.godot
+echo "res://addons/taudplay/taudplay.gdextension" > tests/godot/.godot/extension_list.cfg
 
 status=0
 for song in $SONGS; do
@@ -34,7 +35,7 @@ for song in $SONGS; do
     abs=$(cd "$(dirname "$song")" && pwd)/$(basename "$song")
     echo "== $name"
     "$OUT/taudplay" "$song" -r 48000 -t "$SECONDS_" --raw "$OUT/$name.cli.f32" --interrupts >"$OUT/$name.cli.log" 2>&1 || true
-    "$GODOT" --headless --path tests/godot -- "$abs" "$(pwd)/$OUT/$name.godot.f32" "$SECONDS_" >/dev/null 2>&1
+    "$GODOT" --headless --path tests/godot -- "$abs" "$(pwd)/$OUT/$name.godot.f32" "$SECONDS_" >"$OUT/$name.godot.log" 2>&1 || { cat "$OUT/$name.godot.log"; exit 1; }
     python3 tests/compare.py "$OUT/$name.godot.f32" "$OUT/$name.cli.f32" || status=1
     heard=$(grep -c '^int' "$OUT/$name.godot.f32.log" || true)
     fired=$(grep -c 'Int[0-9A-F]' "$OUT/$name.cli.log" || true)
